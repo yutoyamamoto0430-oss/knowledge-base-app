@@ -63,23 +63,38 @@ function shuffle(arr) {
   return a
 }
 
-function jstMidnight(daysAgo = 0) {
-  const now = new Date()
-  const jstNow = new Date(now.getTime() + 9 * 60 * 60 * 1000)
-  const jstMid = new Date(Date.UTC(
-    jstNow.getUTCFullYear(), jstNow.getUTCMonth(), jstNow.getUTCDate() - daysAgo, 0, 0, 0, 0
-  ))
-  return new Date(jstMid.getTime() - 9 * 60 * 60 * 1000)
+const DATE_OPTIONS = [
+  ['today', '今日'], ['yesterday', '昨日'], ['week', '今週'], ['lastWeek', '先週'],
+  ['month', '今月'], ['lastMonth', '先月'], ['3months', '3ヵ月以内'], ['6months', '半年以内'], ['all', '全期間'],
+]
+
+// Returns [since, until) as Date objects (JST calendar; weeks start Monday), or null for 'all'
+function jstRange(dateFilter) {
+  const jstNow = new Date(Date.now() + 9 * 60 * 60 * 1000)
+  const y = jstNow.getUTCFullYear(), m = jstNow.getUTCMonth(), d = jstNow.getUTCDate()
+  const mon = d - ((jstNow.getUTCDay() + 6) % 7)
+  const at = (yy, mm, dd) => new Date(Date.UTC(yy, mm, dd) - 9 * 60 * 60 * 1000)
+  switch (dateFilter) {
+    case 'today':     return [at(y, m, d), null]
+    case 'yesterday': return [at(y, m, d - 1), at(y, m, d)]
+    case 'week':      return [at(y, m, mon), null]
+    case 'lastWeek':  return [at(y, m, mon - 7), at(y, m, mon)]
+    case 'month':     return [at(y, m, 1), null]
+    case 'lastMonth': return [at(y, m - 1, 1), at(y, m, 1)]
+    case '3months':   return [at(y, m - 3, d), null]
+    case '6months':   return [at(y, m - 6, d), null]
+    default:          return null
+  }
 }
 
-function filterCards(cards, { typeFilter, tagFilters, dateFilter, labelFilter }) {
+function filterCards(cards, { tagFilters, dateFilter, labelFilter }) {
   let f = cards
-  if (typeFilter !== 'All') f = f.filter(c => c.type === typeFilter)
   if (tagFilters.length > 0) f = f.filter(c => tagFilters.some(t => c.tags.includes(t)))
-  if (dateFilter !== 'all') {
-    const daysAgo = dateFilter === 'today' ? 0 : dateFilter === 'yesterday' ? 1 : dateFilter === 'week' ? 7 : 30
-    const since = jstMidnight(daysAgo)
-    f = f.filter(c => new Date(c.created_time) >= since || new Date(c.last_edited_time) >= since)
+  const range = jstRange(dateFilter)
+  if (range) {
+    const [since, until] = range
+    const inRange = t => { const x = new Date(t); return x >= since && (!until || x < until) }
+    f = f.filter(c => inRange(c.created_time) || inRange(c.last_edited_time))
   }
   if (labelFilter === 'Focus') f = f.filter(c => c.status === 'Focus')
   else if (labelFilter === 'Correct') f = f.filter(c => c.yushsei === true)
@@ -96,7 +111,8 @@ function sortCards(cards, sortOrder) {
   return s
 }
 
-function filtersKey(f) {
+// eslint-disable-next-line no-unused-vars -- typeFilter dropped so pre-removal saved sessions still match
+function filtersKey({ typeFilter, ...f }) {
   return JSON.stringify({ ...f, tagFilters: [...(f.tagFilters || [])].sort() })
 }
 
@@ -173,32 +189,33 @@ function Heatmap({ log }) {
   )
 }
 
-// ── Tag dropdown ───────────────────────────────────────────────
-function TagDropdown({ selected, onChange }) {
-  const [open, setOpen] = useState(false)
-  const ref = useRef(null)
-  useEffect(() => {
-    const h = e => { if (ref.current && !ref.current.contains(e.target)) setOpen(false) }
-    document.addEventListener('mousedown', h)
-    document.addEventListener('touchstart', h)
-    return () => { document.removeEventListener('mousedown', h); document.removeEventListener('touchstart', h) }
-  }, [])
-  const toggle = tag => onChange(selected.includes(tag) ? selected.filter(t => t !== tag) : [...selected, tag])
+// ── Tag popup ──────────────────────────────────────────────────
+function TagPopup({ selected, onApply, onClose }) {
+  const [draft, setDraft] = useState(selected)
+  const toggle = tag => setDraft(d => d.includes(tag) ? d.filter(t => t !== tag) : [...d, tag])
   return (
-    <div className="tag-dropdown" ref={ref}>
-      <button className="filter-select tag-btn" onClick={() => setOpen(o => !o)}>
-        {selected.length > 0 ? `タグ (${selected.length})` : 'タグ'}
-      </button>
-      {open && (
-        <div className="tag-dropdown-menu">
+    <div className="image-modal-overlay" onClick={onClose}>
+      <div className="tag-modal" onClick={e => e.stopPropagation()}>
+        <div className="tag-modal-header">
+          <span className="tag-modal-title">タグで絞り込み</span>
+          <button className="image-modal-close" onClick={onClose}>✕</button>
+        </div>
+        <div className="tag-chip-grid">
           {TAGS.map(tag => (
-            <label key={tag} className="tag-option">
-              <input type="checkbox" checked={selected.includes(tag)} onChange={() => toggle(tag)} />
-              <span>{tag}</span>
-            </label>
+            <button
+              key={tag}
+              className={`tag-chip${draft.includes(tag) ? ' selected' : ''}`}
+              onClick={() => toggle(tag)}
+            >{tag}</button>
           ))}
         </div>
-      )}
+        <div className="tag-modal-actions">
+          <button className="tag-modal-clear" onClick={() => setDraft([])}>クリア</button>
+          <button className="tag-modal-apply" onClick={() => onApply(draft)}>
+            {draft.length > 0 ? `適用（${draft.length}）` : '適用（すべて）'}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
@@ -258,7 +275,7 @@ export default function App() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
 
-  const [typeFilter, setTypeFilter] = useState(_initSaved?.filters?.typeFilter ?? 'All')
+  const [tagModalOpen, setTagModalOpen] = useState(false)
   const [tagFilters, setTagFilters] = useState(_initSaved?.filters?.tagFilters ?? [])
   const [dateFilter, setDateFilter] = useState(_initSaved?.filters?.dateFilter ?? 'today')
   const [sortOrder, setSortOrder] = useState(_initSaved?.filters?.sortOrder ?? 'updated')
@@ -283,11 +300,11 @@ export default function App() {
   const [jumpHistory, setJumpHistory] = useState([])
 
   const allCardsRef = useRef([])
-  const filtersRef = useRef({ typeFilter, tagFilters, dateFilter, sortOrder, labelFilter })
+  const filtersRef = useRef({ tagFilters, dateFilter, sortOrder, labelFilter })
   useEffect(() => { allCardsRef.current = allCards }, [allCards])
   useEffect(() => {
-    filtersRef.current = { typeFilter, tagFilters, dateFilter, sortOrder, labelFilter }
-  }, [typeFilter, tagFilters, dateFilter, sortOrder, labelFilter])
+    filtersRef.current = { tagFilters, dateFilter, sortOrder, labelFilter }
+  }, [tagFilters, dateFilter, sortOrder, labelFilter])
 
   const isFirstLoad = useRef(true)
   const isFirstFilterRender = useRef(true)
@@ -316,7 +333,7 @@ export default function App() {
   useEffect(() => {
     if (isFirstFilterRender.current) { isFirstFilterRender.current = false; return }
     if (allCardsRef.current.length === 0) return
-    const filters = { typeFilter, tagFilters, dateFilter, sortOrder, labelFilter }
+    const filters = { tagFilters, dateFilter, sortOrder, labelFilter }
     const newCards = sortCards(filterCards(allCardsRef.current, filters), sortOrder)
     setCards(newCards)
     setIdx(0); setFlipped(false); setSessionDone(false)
@@ -325,7 +342,7 @@ export default function App() {
     try {
       localStorage.setItem(SESSION_KEY, JSON.stringify({ cardIds: newCards.map(x => x.id), idx: 0, filters }))
     } catch {}
-  }, [typeFilter, tagFilters, dateFilter, sortOrder, labelFilter])
+  }, [tagFilters, dateFilter, sortOrder, labelFilter])
 
   const saveSession = useCallback((c, i) => {
     try {
@@ -426,16 +443,27 @@ export default function App() {
     setJumpHistory([])
   }
 
+  // Phone back gesture: study is a history entry, so "back" returns home instead of closing the app
+  useEffect(() => {
+    const onPop = () => {
+      setView('home')
+      setSearchResults(null); setSearchQuery(null); setShowImages(false); setEditing(false)
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+
   const handleStartStudy = () => {
-    setView('study')
-    setSessionDone(false)
+    if (sessionDone) handleRestart()
     setFlipped(false)
     setEditing(false)
+    if (window.history.state?.view !== 'study') window.history.pushState({ view: 'study' }, '')
+    setView('study')
   }
 
   const handleGoHome = () => {
-    setView('home')
-    setSessionDone(false)
+    if (window.history.state?.view === 'study') window.history.back()
+    else setView('home')
   }
 
   const handleWordSearch = useCallback(word => {
@@ -468,28 +496,22 @@ export default function App() {
   }
 
   // ── Filters bar (shared between home & study header) ────────
-  const FiltersBar = () => (
+  const renderFilters = () => (
     <div className="filters">
       <select className="filter-select" value={dateFilter} onChange={e => setDateFilter(e.target.value)}>
-        <option value="today">今日</option>
-        <option value="yesterday">昨日</option>
-        <option value="week">今週</option>
-        <option value="month">今月</option>
-        <option value="all">全期間</option>
+        {DATE_OPTIONS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
       </select>
-      <TagDropdown selected={tagFilters} onChange={setTagFilters} />
+      <button className="filter-select tag-btn" onClick={() => setTagModalOpen(true)}>
+        {tagFilters.length > 0 ? `タグ（${tagFilters.length}）` : 'タグ'}
+      </button>
       <select className="filter-select" value={sortOrder} onChange={e => setSortOrder(e.target.value)}>
         <option value="updated">更新日順</option>
         <option value="created">作成日順</option>
         <option value="random">ランダム</option>
       </select>
-      <select className="filter-select" value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
-        <option value="All">All Types</option>
-        <option value="Vocabulary">Vocabulary</option>
-        <option value="Question">Question</option>
-      </select>
+      {/* 'all' = everything except Learnt (kept as the stored value so saved sessions still match) */}
       <select className="filter-select" value={labelFilter} onChange={e => setLabelFilter(e.target.value)}>
-        <option value="all">すべて</option>
+        <option value="all">ベース</option>
         <option value="Focus">Focus</option>
         <option value="Correct">Correct</option>
         <option value="Learnt">Learnt</option>
@@ -515,7 +537,7 @@ export default function App() {
           <div className="header-top">
             <h1 className="app-title">Knowledge Base</h1>
           </div>
-          <FiltersBar />
+          {renderFilters()}
         </header>
 
         {/* Stats */}
@@ -542,10 +564,23 @@ export default function App() {
         {/* Start button */}
         {cards.length > 0 ? (
           <button className="btn-start" onClick={handleStartStudy}>
-            学習スタート（{cards.length}枚）
+            {idx > 0 && !sessionDone
+              ? `続きから再開（${idx + 1} / ${cards.length}）`
+              : `学習スタート（${cards.length}枚）`}
           </button>
         ) : (
           <div className="empty"><p>該当するカードがありません</p></div>
+        )}
+
+        {tagModalOpen && (
+          <TagPopup
+            selected={tagFilters}
+            onApply={t => {
+              if ([...t].sort().join() !== [...tagFilters].sort().join()) setTagFilters(t)
+              setTagModalOpen(false)
+            }}
+            onClose={() => setTagModalOpen(false)}
+          />
         )}
       </div>
     )
